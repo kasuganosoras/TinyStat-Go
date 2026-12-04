@@ -58,16 +58,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <div :data-id="service.id" class="mb-3 last:mb-0">
-    <div class="flex items-center justify-between gap-2">
+  <div :data-id="service.id" class="mb-3 last:mb-0 min-w-0 w-full">
+    <div class="flex items-center justify-between gap-2 min-w-0">
       <span
-        class="inline-flex items-center gap-2 text-base font-normal"
+        class="inline-flex items-center gap-2 text-base font-normal min-w-0 flex-1"
         :class="{ 'cursor-move service-drag-handle': isLogged }"
       >
-        <span>{{ service.name }}</span>
+        <span class="truncate">{{ service.name }}</span>
         <span
           v-if="service.description"
-          class="relative inline-flex items-center group/desc cursor-help"
+          class="relative inline-flex items-center group/desc cursor-help shrink-0"
           :aria-label="service.description"
         >
           <Info
@@ -75,7 +75,7 @@ onMounted(() => {
             :class="isDark ? 'text-neutral-400 group-hover/desc:text-neutral-200' : 'text-neutral-400 group-hover/desc:text-neutral-700'"
           />
           <span
-            class="pointer-events-none absolute left-0 bottom-full mb-2 w-64 max-w-[75vw] rounded-lg border px-3 py-2 text-xs leading-relaxed shadow-lg opacity-0 invisible group-hover/desc:opacity-100 group-hover/desc:visible transition-all z-50 whitespace-pre-wrap"
+            class="hidden group-hover/desc:block pointer-events-none absolute left-0 bottom-full mb-2 w-64 max-w-[75vw] rounded-lg border px-3 py-2 text-xs leading-relaxed shadow-lg z-50 whitespace-pre-wrap"
             :class="
               isDark
                 ? 'bg-[#202023] text-neutral-200 border-white/15'

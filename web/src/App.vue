@@ -1076,9 +1076,9 @@ onUnmounted(() => {
               <!-- Single Incident Row -->
               <div
                 v-if="grp.count === 1"
-                class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2"
+                class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2 min-w-0"
               >
-                <div class="flex items-start sm:items-center gap-2 min-w-0">
+                <div class="flex items-start sm:items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                   <span
                     class="w-2 h-2 rounded-full shrink-0 mt-1.5 sm:mt-0"
                     :class="grp.worstStatus === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
@@ -1117,11 +1117,11 @@ onUnmounted(() => {
               <template v-else>
                 <button
                   type="button"
-                  class="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2 text-left cursor-pointer transition-colors"
+                  class="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2 text-left cursor-pointer transition-colors min-w-0"
                   :class="isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'"
                   @click="toggleGroup(item.date, grp.service_id)"
                 >
-                  <div class="flex items-start sm:items-center gap-2 min-w-0">
+                  <div class="flex items-start sm:items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                     <span
                       class="w-2 h-2 rounded-full shrink-0 mt-1.5 sm:mt-0"
                       :class="grp.worstStatus === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
@@ -1166,9 +1166,9 @@ onUnmounted(() => {
                   <div
                     v-for="(inc, idx) in mergeConsecutiveIncidents(grp.records, item.date)"
                     :key="`${inc.start}-${idx}`"
-                    class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
+                    class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs min-w-0"
                   >
-                    <div class="flex items-center gap-2 min-w-0">
+                    <div class="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                       <span
                         class="w-1.5 h-1.5 rounded-full shrink-0"
                         :class="inc.status === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
