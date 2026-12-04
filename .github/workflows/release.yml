@@ -53,7 +53,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: "go.sum"
+          cache-dependency-path: go.sum
 
       - name: Run Tests
         run: go test ./...
