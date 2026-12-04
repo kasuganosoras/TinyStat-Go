@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Upload Frontend Dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  build-and-release:
+    needs: build-frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Frontend Dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: "go.sum"
+
+      - name: Run Tests
+        run: go test ./...
+
+      - name: Cross-Compile & Package
+        shell: bash
+        run: |
+          mkdir -p release
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+            "windows amd64"
+          )
+
+          for item in "${targets[@]}"; do
+            read -r goos goarch <<< "$item"
+            out_dir="release/stage-${goos}-${goarch}"
+            mkdir -p "$out_dir"
+
+            bin_name="tinystat"
+            if [ "$goos" = "windows" ]; then
+              bin_name="tinystat.exe"
+            fi
+
+            echo "Building ${goos}/${goarch}..."
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags="-s -w" \
+              -o "${out_dir}/${bin_name}" \
+              ./cmd/tinystat
+
+            cp config.example.yaml README.md README_zh.md LICENSE "$out_dir/"
+
+            if [ "$goos" = "windows" ]; then
+              (cd "$out_dir" && zip -q -r "../tinystat-${goos}-${goarch}.zip" .)
+            else
+              tar -C "$out_dir" -czf "release/tinystat-${goos}-${goarch}.tar.gz" .
+            fi
+            rm -rf "$out_dir"
+          done
+
+          (cd release && sha256sum *.tar.gz *.zip > checksums.txt)
+          ls -lh release/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.tar.gz
+            release/*.zip
+            release/checksums.txt

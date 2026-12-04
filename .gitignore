@@ -1,0 +1,35 @@
+# Compiled binaries, release & test artifacts
+/tinystat
+release/
+dist/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local configuration, env & databases
+config.yaml
+.env
+.env.*
+*.local
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Frontend dependencies & build output
+web/node_modules/
+web/dist/
+web/.vite/
+web/*.tsbuildinfo
+
+# Logs & temporary files
+*.log
+tmp/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

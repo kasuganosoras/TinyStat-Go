@@ -1,0 +1,68 @@
+server:
+  host: "0.0.0.0"
+  port: 8080
+  # Enable secure cookie flag when served behind HTTPS or TLS directly
+  cookie_secure: false
+  # Trust X-Forwarded-For / X-Real-IP headers from reverse proxy
+  trust_proxy: false
+
+database:
+  # Database type: sqlite or mysql
+  type: "sqlite"
+  # For sqlite, this is the path to the database file
+  name: "tinystat.db"
+  # MySQL settings (ignored when type is sqlite)
+  host: "127.0.0.1"
+  port: 3306
+  user: "root"
+  pass: "123456"
+
+general:
+  # Language: zh, en, fr, de
+  locale: "zh"
+  # Theme: light or dark
+  theme: "light"
+  # Failure thresholds
+  warn_failure: 3
+  err_failure: 10
+  # Check timeout and interval in seconds
+  timeout_sec: 5
+  check_interval: 10
+
+smtp:
+  host: "smtp.example.com"
+  port: 25
+  # Security mode: "", "tls" (STARTTLS), or "ssl" (SMTPS)
+  mode: ""
+  verify_cert: false
+  user: "noreply@example.com"
+  pass: "password"
+  from: "noreply@example.com"
+
+notify:
+  email: false
+  kook: false
+  discord: false
+  dingtalk: false
+  wecom: false
+  freemobile: false
+
+discord:
+  channel: ""
+  token: ""
+  username: "TinyStat"
+
+kook:
+  channel: ""
+  token: ""
+
+dingtalk:
+  token: ""
+  secret: ""
+
+wecom:
+  key: ""
+
+freemobile:
+  user: ""
+  pass: ""
