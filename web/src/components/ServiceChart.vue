@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Pencil, Trash2 } from 'lucide-vue-next'
+import { Info, Pencil, Trash2 } from 'lucide-vue-next'
 import type { ServiceLog } from '../types'
 import { build90DayTimeline, type ChartDayCell } from '../utils/uptime'
 
@@ -65,6 +65,26 @@ onMounted(() => {
         :class="{ 'cursor-move service-drag-handle': isLogged }"
       >
         <span>{{ service.name }}</span>
+        <span
+          v-if="service.description"
+          class="relative inline-flex items-center group/desc cursor-help"
+          :aria-label="service.description"
+        >
+          <Info
+            class="w-3.5 h-3.5 transition-colors"
+            :class="isDark ? 'text-neutral-400 group-hover/desc:text-neutral-200' : 'text-neutral-400 group-hover/desc:text-neutral-700'"
+          />
+          <span
+            class="pointer-events-none absolute left-0 bottom-full mb-2 w-64 max-w-[75vw] rounded-lg border px-3 py-2 text-xs leading-relaxed shadow-lg opacity-0 invisible group-hover/desc:opacity-100 group-hover/desc:visible transition-all z-50 whitespace-pre-wrap"
+            :class="
+              isDark
+                ? 'bg-[#202023] text-neutral-200 border-white/15'
+                : 'bg-white text-neutral-700 border-black/10'
+            "
+          >
+            {{ service.description }}
+          </span>
+        </span>
         <template v-if="isLogged">
           <button
             type="button"

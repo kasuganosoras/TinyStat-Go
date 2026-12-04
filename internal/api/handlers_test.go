@@ -248,3 +248,18 @@ func TestSubscribeUnsubscribeAndRSS(t *testing.T) {
 		t.Fatalf("expected incident in RSS feed, got: %s", rssRec.Body.String())
 	}
 }
+
+func TestMaskSensitiveReason(t *testing.T) {
+	r1 := MaskSensitiveReason(`HTTP request error: Get "https://secret.internal.net:8443/health": dial tcp 10.0.0.7:8443: i/o timeout`, "https://secret.internal.net:8443/health")
+	if strings.Contains(r1, "secret.internal.net") || strings.Contains(r1, "10.0.0.7") {
+		t.Fatalf("expected sensitive URL/IP masked, got: %s", r1)
+	}
+	if !strings.Contains(r1, "[hidden-url]") || !strings.Contains(r1, "[hidden-ip]") {
+		t.Fatalf("expected placeholders in masked output, got: %s", r1)
+	}
+
+	r2 := MaskSensitiveReason("dial tcp [2001:db8::1]:443: connection refused", "2001:db8::1")
+	if strings.Contains(r2, "2001:db8::1") {
+		t.Fatalf("expected IPv6 masked, got: %s", r2)
+	}
+}

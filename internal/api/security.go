@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -303,4 +305,36 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+var (
+	urlMaskRegex  = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	ipv4MaskRegex = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+	ipv6MaskRegex = regexp.MustCompile(`\[[0-9a-fA-F:]+\](?::\d{1,5})?`)
+)
+
+// MaskSensitiveReason redacts URLs, IP addresses, and the service's host from public error strings.
+func MaskSensitiveReason(reason, serviceHost string) string {
+	if strings.TrimSpace(reason) == "" {
+		return reason
+	}
+	masked := urlMaskRegex.ReplaceAllString(reason, "[hidden-url]")
+	masked = ipv6MaskRegex.ReplaceAllString(masked, "[hidden-ip]")
+	masked = ipv4MaskRegex.ReplaceAllString(masked, "[hidden-ip]")
+
+	if host := strings.TrimSpace(serviceHost); host != "" {
+		candidates := []string{host}
+		if u, err := url.Parse(host); err == nil && u.Host != "" {
+			candidates = append(candidates, u.Host)
+			if hn := u.Hostname(); hn != "" && hn != u.Host {
+				candidates = append(candidates, hn)
+			}
+		}
+		for _, c := range candidates {
+			if len(c) > 2 {
+				masked = strings.ReplaceAll(masked, c, "[hidden-host]")
+			}
+		}
+	}
+	return masked
 }

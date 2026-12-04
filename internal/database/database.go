@@ -81,6 +81,12 @@ func (s *Store) EnsureSchema() error {
 			return fmt.Errorf("ensure schema: %w", err)
 		}
 	}
+	// Safely add description column if migrating from an older schema without it.
+	if s.DBType == "mysql" {
+		_, _ = s.DB.Exec("ALTER TABLE `services` ADD COLUMN `description` text NULL AFTER `name`")
+	} else {
+		_, _ = s.DB.Exec("ALTER TABLE services ADD COLUMN description TEXT NULL")
+	}
 	return nil
 }
 
@@ -118,6 +124,7 @@ func mysqlCreateIfNotExistsStmts() []string {
 		`CREATE TABLE IF NOT EXISTS ` + "`services`" + ` (
 			` + "`id`" + ` bigint NOT NULL AUTO_INCREMENT,
 			` + "`name`" + ` varchar(255) NOT NULL,
+			` + "`description`" + ` text NULL,
 			` + "`type`" + ` varchar(10) NOT NULL,
 			` + "`host`" + ` varchar(255) NOT NULL,
 			` + "`port`" + ` int NULL DEFAULT 0,
@@ -174,6 +181,7 @@ func sqliteCreateIfNotExistsStmts() []string {
 		`CREATE TABLE IF NOT EXISTS services (
 			id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
 			name TEXT NOT NULL,
+			description TEXT NULL,
 			type TEXT NOT NULL,
 			host TEXT NOT NULL,
 			port INTEGER NULL DEFAULT 0,
@@ -245,7 +253,7 @@ func (s *Store) SetSiteConfig(key, value string) error {
 
 // GetServices returns all services ordered by `sort ASC, id ASC`.
 func (s *Store) GetServices() ([]model.Service, error) {
-	rows, err := s.DB.Query("SELECT `id`, `name`, `type`, `host`, COALESCE(`port`, 0), COALESCE(`failure`, 0), `status`, COALESCE(`response`, ''), COALESCE(`extra`, ''), COALESCE(`sort`, 0) FROM `services` ORDER BY COALESCE(`sort`, 0) ASC, `id` ASC")
+	rows, err := s.DB.Query("SELECT `id`, `name`, COALESCE(`description`, ''), `type`, `host`, COALESCE(`port`, 0), COALESCE(`failure`, 0), `status`, COALESCE(`response`, ''), COALESCE(`extra`, ''), COALESCE(`sort`, 0) FROM `services` ORDER BY COALESCE(`sort`, 0) ASC, `id` ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +272,7 @@ func (s *Store) GetServices() ([]model.Service, error) {
 
 // GetServiceByID returns a single service by ID.
 func (s *Store) GetServiceByID(id int64) (*model.Service, error) {
-	row := s.DB.QueryRow("SELECT `id`, `name`, `type`, `host`, COALESCE(`port`, 0), COALESCE(`failure`, 0), `status`, COALESCE(`response`, ''), COALESCE(`extra`, ''), COALESCE(`sort`, 0) FROM `services` WHERE `id` = ?", id)
+	row := s.DB.QueryRow("SELECT `id`, `name`, COALESCE(`description`, ''), `type`, `host`, COALESCE(`port`, 0), COALESCE(`failure`, 0), `status`, COALESCE(`response`, ''), COALESCE(`extra`, ''), COALESCE(`sort`, 0) FROM `services` WHERE `id` = ?", id)
 	svc, err := scanService(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -283,7 +291,7 @@ func scanService(r rowScanner) (model.Service, error) {
 	var svc model.Service
 	var status sql.NullInt64
 	var extraRaw string
-	if err := r.Scan(&svc.ID, &svc.Name, &svc.Type, &svc.Host, &svc.Port, &svc.Failure, &status, &svc.Response, &extraRaw, &svc.Sort); err != nil {
+	if err := r.Scan(&svc.ID, &svc.Name, &svc.Description, &svc.Type, &svc.Host, &svc.Port, &svc.Failure, &status, &svc.Response, &extraRaw, &svc.Sort); err != nil {
 		return svc, err
 	}
 	if status.Valid {
@@ -327,6 +335,16 @@ func parseExtra(raw string) model.ServiceExtra {
 			}
 		}
 	}
+	if v, ok := rawMap["hide_sensitive"]; ok {
+		switch tv := v.(type) {
+		case bool:
+			extra.HideSensitive = tv
+		case string:
+			extra.HideSensitive = tv == "1" || strings.EqualFold(tv, "true")
+		case float64:
+			extra.HideSensitive = tv != 0
+		}
+	}
 	return extra
 }
 
@@ -341,8 +359,8 @@ func (s *Store) CreateService(svc *model.Service) error {
 		statusArg = *svc.Status
 	}
 	res, err := s.DB.Exec(
-		"INSERT INTO `services` (`name`, `type`, `host`, `port`, `failure`, `status`, `response`, `extra`, `sort`) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
-		svc.Name, svc.Type, svc.Host, svc.Port, statusArg, svc.Response, string(extraJSON), svc.Sort,
+		"INSERT INTO `services` (`name`, `description`, `type`, `host`, `port`, `failure`, `status`, `response`, `extra`, `sort`) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+		svc.Name, svc.Description, svc.Type, svc.Host, svc.Port, statusArg, svc.Response, string(extraJSON), svc.Sort,
 	)
 	if err != nil {
 		return err
@@ -365,8 +383,8 @@ func (s *Store) UpdateService(svc *model.Service) error {
 		statusArg = *svc.Status
 	}
 	_, err = s.DB.Exec(
-		"UPDATE `services` SET `name` = ?, `type` = ?, `host` = ?, `port` = ?, `status` = ?, `response` = ?, `extra` = ? WHERE `id` = ?",
-		svc.Name, svc.Type, svc.Host, svc.Port, statusArg, svc.Response, string(extraJSON), svc.ID,
+		"UPDATE `services` SET `name` = ?, `description` = ?, `type` = ?, `host` = ?, `port` = ?, `status` = ?, `response` = ?, `extra` = ? WHERE `id` = ?",
+		svc.Name, svc.Description, svc.Type, svc.Host, svc.Port, statusArg, svc.Response, string(extraJSON), svc.ID,
 	)
 	return err
 }
@@ -502,6 +520,68 @@ func (s *Store) UpsertDayStatus(serviceID int64, date, status string, incidents 
 	return err
 }
 
+// ClosePreviousOpenIncidents closes any unclosed incident intervals on days strictly before `beforeDate`
+// by setting their End timestamp to 23:59:59 of that respective day.
+func (s *Store) ClosePreviousOpenIncidents(serviceID int64, beforeDate string) error {
+	rows, err := s.DB.Query(
+		"SELECT `id`, `date`, COALESCE(`incident`, '') FROM `status` WHERE `service` = ? AND `date` < ? ORDER BY `date` DESC LIMIT 14",
+		serviceID, beforeDate,
+	)
+	if err != nil {
+		return err
+	}
+	type pendingRow struct {
+		id        int64
+		date      string
+		incidents []model.StatusIncident
+	}
+	var toUpdate []pendingRow
+	for rows.Next() {
+		var id int64
+		var d, raw string
+		if err := rows.Scan(&id, &d, &raw); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		incidents := parseStatusIncidents(raw)
+		changed := false
+		parsedDay, parseErr := time.ParseInLocation("2006.01.02", d, time.Local)
+		if parseErr != nil {
+			continue
+		}
+		dayEnd := parsedDay.Add(24*time.Hour - time.Second).Unix()
+		for i := range incidents {
+			if incidents[i].End == nil {
+				endTs := dayEnd
+				if endTs < incidents[i].Start {
+					endTs = incidents[i].Start
+				}
+				incidents[i].End = &endTs
+				changed = true
+			}
+		}
+		if changed {
+			toUpdate = append(toUpdate, pendingRow{id: id, date: d, incidents: incidents})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, item := range toUpdate {
+		b, err := json.Marshal(item.incidents)
+		if err != nil {
+			continue
+		}
+		if _, err := s.DB.Exec("UPDATE `status` SET `incident` = ? WHERE `id` = ?", string(b), item.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func parseStatusIncidents(raw string) []model.StatusIncident {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -576,13 +656,15 @@ func (s *Store) GetIncidentsByDates(dates []string) (map[string]string, error) {
 
 // ServiceAutoIncident represents an automated monitoring incident enriched with service name.
 type ServiceAutoIncident struct {
-	ServiceID   int64  `json:"service_id"`
-	ServiceName string `json:"service_name"`
-	Date        string `json:"date"`
-	Start       int64  `json:"start"`
-	End         *int64 `json:"end"`
-	Status      string `json:"status"`
-	Reason      string `json:"reason"`
+	ServiceID     int64  `json:"service_id"`
+	ServiceName   string `json:"service_name"`
+	ServiceHost   string `json:"-"`
+	HideSensitive bool   `json:"-"`
+	Date          string `json:"date"`
+	Start         int64  `json:"start"`
+	End           *int64 `json:"end"`
+	Status        string `json:"status"`
+	Reason        string `json:"reason"`
 }
 
 // GetEventDates returns all unique dates (descending) that have either a non-empty manual incident
@@ -661,7 +743,7 @@ func (s *Store) GetAutoIncidentsByDates(dates []string) (map[string][]ServiceAut
 		args[i] = d
 	}
 	query := fmt.Sprintf(
-		"SELECT st.`service`, COALESCE(sv.`name`, ''), st.`date`, COALESCE(st.`incident`, '') FROM `status` st LEFT JOIN `services` sv ON st.`service` = sv.`id` WHERE st.`date` IN (%s) ORDER BY st.`id` ASC",
+		"SELECT st.`service`, COALESCE(sv.`name`, ''), COALESCE(sv.`host`, ''), COALESCE(sv.`extra`, ''), st.`date`, COALESCE(st.`incident`, '') FROM `status` st LEFT JOIN `services` sv ON st.`service` = sv.`id` WHERE st.`date` IN (%s) ORDER BY st.`id` ASC",
 		strings.Join(placeholders, ","),
 	)
 	rows, err := s.DB.Query(query, args...)
@@ -672,25 +754,28 @@ func (s *Store) GetAutoIncidentsByDates(dates []string) (map[string][]ServiceAut
 
 	for rows.Next() {
 		var svcID int64
-		var svcName, d, raw string
-		if err := rows.Scan(&svcID, &svcName, &d, &raw); err != nil {
+		var svcName, svcHost, svcExtraRaw, d, raw string
+		if err := rows.Scan(&svcID, &svcName, &svcHost, &svcExtraRaw, &d, &raw); err != nil {
 			return nil, err
 		}
 		if svcName == "" {
 			svcName = fmt.Sprintf("#%d", svcID)
 		}
+		extra := parseExtra(svcExtraRaw)
 		for _, inc := range parseStatusIncidents(raw) {
 			if inc.Status == "normal" {
 				continue
 			}
 			result[d] = append(result[d], ServiceAutoIncident{
-				ServiceID:   svcID,
-				ServiceName: svcName,
-				Date:        d,
-				Start:       inc.Start,
-				End:         inc.End,
-				Status:      inc.Status,
-				Reason:      inc.Reason,
+				ServiceID:     svcID,
+				ServiceName:   svcName,
+				ServiceHost:   svcHost,
+				HideSensitive: extra.HideSensitive,
+				Date:          d,
+				Start:         inc.Start,
+				End:           inc.End,
+				Status:        inc.Status,
+				Reason:        inc.Reason,
 			})
 		}
 	}

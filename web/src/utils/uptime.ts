@@ -19,9 +19,8 @@ export function formatTime(unixSec: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
-export function formatDuration(startSec: number, endSec: number | null, nowUnix: number): string {
-  const end = endSec ?? nowUnix
-  const diff = Math.max(0, end - startSec)
+export function formatSeconds(diffSec: number): string {
+  const diff = Math.max(0, Math.floor(diffSec))
   if (diff < 60) return `${diff}s`
   const mins = Math.floor(diff / 60)
   const secs = diff % 60
@@ -29,6 +28,11 @@ export function formatDuration(startSec: number, endSec: number | null, nowUnix:
   const hours = Math.floor(mins / 60)
   const remMins = mins % 60
   return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`
+}
+
+export function formatDuration(startSec: number, endSec: number | null, nowUnix: number): string {
+  const end = endSec ?? nowUnix
+  return formatSeconds(end - startSec)
 }
 
 /**

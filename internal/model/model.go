@@ -1,25 +1,27 @@
 package model
 
-// ServiceExtra stores HTTP-specific probe options serialized as JSON in `services.extra`.
+// ServiceExtra stores probe options serialized as JSON in `services.extra`.
 type ServiceExtra struct {
-	SSLVerify bool     `json:"ssl_verify"`
-	Method    string   `json:"method"`
-	Data      string   `json:"data"`
-	Headers   []string `json:"headers"`
+	SSLVerify     bool     `json:"ssl_verify"`
+	Method        string   `json:"method"`
+	Data          string   `json:"data"`
+	Headers       []string `json:"headers"`
+	HideSensitive bool     `json:"hide_sensitive"`
 }
 
 // Service represents a monitored service in the `services` table.
 type Service struct {
-	ID       int64        `json:"id"`
-	Name     string       `json:"name"`
-	Type     string       `json:"type"`
-	Host     string       `json:"host"`
-	Port     int          `json:"port"`
-	Failure  int          `json:"failure"`
-	Status   *int         `json:"status"`
-	Response string       `json:"response"`
-	Extra    ServiceExtra `json:"extra"`
-	Sort     int          `json:"sort"`
+	ID          int64        `json:"id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Type        string       `json:"type"`
+	Host        string       `json:"host"`
+	Port        int          `json:"port"`
+	Failure     int          `json:"failure"`
+	Status      *int         `json:"status"`
+	Response    string       `json:"response"`
+	Extra       ServiceExtra `json:"extra"`
+	Sort        int          `json:"sort"`
 }
 
 // StatusIncident represents a single downtime/degradation interval within a day.
@@ -41,10 +43,11 @@ type DayStatus struct {
 
 // ServiceLog is the public API shape for GET /api/logs.
 type ServiceLog struct {
-	ID   int64       `json:"id"`
-	Name string      `json:"name"`
-	Sort int         `json:"sort"`
-	Data []DayStatus `json:"data"`
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Sort        int         `json:"sort"`
+	Data        []DayStatus `json:"data"`
 }
 
 // IncidentRecord represents a manual announcement/incident entry for a date.

@@ -6,6 +6,9 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Heart,
   LogIn,
@@ -26,13 +29,22 @@ import ServiceChart from './components/ServiceChart.vue'
 import ServiceModal from './components/ServiceModal.vue'
 import SubscribeModal from './components/SubscribeModal.vue'
 import type {
+  AutoIncident,
   IncidentItem,
   ServiceDetail,
   ServiceFormPayload,
   ServiceLog,
+  StatusIncident,
   UserInfo,
 } from './types'
-import { build90DayTimeline, formatDuration, formatTime, type ChartDayCell } from './utils/uptime'
+import {
+  build90DayTimeline,
+  formatDuration,
+  formatSeconds,
+  formatTime,
+  parseYMD,
+  type ChartDayCell,
+} from './utils/uptime'
 
 const siteTitle = ref('TinyStat')
 const siteDescription = ref('Service monitor system')
@@ -48,8 +60,127 @@ const nowUnix = ref(Math.floor(Date.now() / 1000))
 const incidentItems = ref<IncidentItem[]>([])
 const incidentPage = ref(1)
 const incidentPages = ref(1)
+const jumpPageInput = ref('1')
 const incidentFilter = ref<'events' | 'all'>('events')
 const incidentShowDateInput = ref(false)
+const expandedGroups = ref<Record<string, boolean>>({})
+
+interface GroupedServiceIncident {
+  service_id: number
+  service_name: string
+  worstStatus: 'warning' | 'error'
+  ongoing: boolean
+  count: number
+  totalSec: number
+  latestReason: string
+  records: AutoIncident[]
+}
+
+function normalizeReasonKey(reason: string): string {
+  return reason
+    .trim()
+    .replace(/\b\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|sec|s)\b/gi, '~')
+    .replace(/\bafter\s+\d+\b/gi, 'after ~')
+}
+
+function getEffectiveEnd(end: number | null, dayDate: string): number | null {
+  if (end !== null && end !== undefined) return end
+  if (today.value && dayDate < today.value) {
+    return Math.floor(parseYMD(dayDate).getTime() / 1000) + 86399
+  }
+  return null
+}
+
+function isDayOngoing(item: IncidentItem): boolean {
+  if (!today.value || item.date < today.value) return false
+  return item.auto_incidents.some((a) => a.end === null)
+}
+
+function groupAutoIncidents(records: AutoIncident[], dayDate: string): GroupedServiceIncident[] {
+  const map = new Map<number, GroupedServiceIncident>()
+  for (const inc of records) {
+    const effEnd = getEffectiveEnd(inc.end, dayDate)
+    const dur = Math.max(0, (effEnd ?? nowUnix.value) - inc.start)
+    const existing = map.get(inc.service_id)
+    if (!existing) {
+      map.set(inc.service_id, {
+        service_id: inc.service_id,
+        service_name: inc.service_name,
+        worstStatus: inc.status,
+        ongoing: effEnd === null,
+        count: 1,
+        totalSec: dur,
+        latestReason: inc.reason || '',
+        records: [{ ...inc, end: effEnd }],
+      })
+    } else {
+      existing.count += 1
+      existing.totalSec += dur
+      if (inc.status === 'error') existing.worstStatus = 'error'
+      if (effEnd === null) existing.ongoing = true
+      if (!existing.latestReason && inc.reason) existing.latestReason = inc.reason
+      existing.records.push({ ...inc, end: effEnd })
+    }
+  }
+  return Array.from(map.values())
+}
+
+interface MergedIncidentNode {
+  start: number
+  end: number | null
+  status: 'normal' | 'warning' | 'error'
+  reason: string
+  count: number
+  totalSec: number
+}
+
+function mergeConsecutiveIncidents(
+  records: Array<Pick<StatusIncident, 'start' | 'end' | 'status' | 'reason'>>,
+  dayDate: string,
+): MergedIncidentNode[] {
+  const out: MergedIncidentNode[] = []
+  for (const inc of records) {
+    const reason = (inc.reason || '').trim()
+    const key = normalizeReasonKey(reason)
+    const effEnd = getEffectiveEnd(inc.end, dayDate)
+    const dur = Math.max(0, (effEnd ?? nowUnix.value) - inc.start)
+    const prev = out[out.length - 1]
+    if (prev && prev.status === inc.status && normalizeReasonKey(prev.reason) === key) {
+      prev.start = Math.min(prev.start, inc.start)
+      if (prev.end === null || effEnd === null) {
+        prev.end = null
+      } else {
+        prev.end = Math.max(prev.end, effEnd)
+      }
+      prev.count += 1
+      prev.totalSec += dur
+    } else {
+      out.push({
+        start: inc.start,
+        end: effEnd,
+        status: inc.status,
+        reason,
+        count: 1,
+        totalSec: dur,
+      })
+    }
+  }
+  return out
+}
+
+const tooltipMergedIncidents = computed(() => {
+  if (!tooltip.value.cell) return []
+  return mergeConsecutiveIncidents(tooltip.value.cell.incidents, tooltip.value.cell.date)
+})
+
+function toggleGroup(date: string, serviceId: number) {
+  const key = `${date}:${serviceId}`
+  expandedGroups.value[key] = !expandedGroups.value[key]
+}
+
+function isGroupExpanded(date: string, serviceId: number): boolean {
+  return !!expandedGroups.value[`${date}:${serviceId}`]
+}
 
 const editingConfigKey = ref<'site_title' | 'site_description' | null>(null)
 const editingConfigVal = ref('')
@@ -116,6 +247,7 @@ const tooltip = ref<{
   top: 0,
 })
 const tooltipRef = ref<HTMLElement | null>(null)
+let tooltipHideTimer: number | null = null
 const serviceContainerRef = ref<HTMLElement | null>(null)
 let sortableInstance: ReturnType<typeof Sortable.create> | null = null
 let refreshTimer: number | null = null
@@ -213,7 +345,32 @@ async function loadIncidents(page = 1) {
   const data = await api.getIncidents(page, incidentFilter.value)
   incidentPage.value = data.page
   incidentPages.value = data.pages
+  jumpPageInput.value = String(data.page)
   incidentItems.value = data.items || []
+}
+
+const visiblePages = computed<Array<number | '...'>>(() => {
+  const total = incidentPages.value
+  const cur = incidentPage.value
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1)
+  }
+  const pages: Array<number | '...'> = [1]
+  const start = Math.max(2, cur - 1)
+  const end = Math.min(total - 1, cur + 1)
+  if (start > 2) pages.push('...')
+  for (let i = start; i <= end; i++) pages.push(i)
+  if (end < total - 1) pages.push('...')
+  pages.push(total)
+  return pages
+})
+
+function jumpToPage() {
+  const n = parseInt(jumpPageInput.value, 10)
+  if (Number.isNaN(n)) return
+  const target = Math.max(1, Math.min(incidentPages.value, n))
+  jumpPageInput.value = String(target)
+  loadIncidents(target)
 }
 
 async function switchIncidentFilter(filter: 'events' | 'all') {
@@ -300,19 +457,45 @@ async function commitEditConfig() {
 
 async function handleHoverCell(payload: { cell: ChartDayCell; rect: DOMRect } | null) {
   if (!payload) {
-    tooltip.value.visible = false
+    if (tooltipHideTimer !== null) clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = window.setTimeout(() => {
+      tooltip.value.visible = false
+    }, 120)
     return
+  }
+  if (tooltipHideTimer !== null) {
+    clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = null
   }
   tooltip.value.cell = payload.cell
   tooltip.value.visible = true
   await nextTick()
-  const tipH = tooltipRef.value?.offsetHeight || 80
-  const tipW = tooltipRef.value?.offsetWidth || 400
-  let left = payload.rect.left - 150
+  const tipH = tooltipRef.value?.offsetHeight || 120
+  const tipW = tooltipRef.value?.offsetWidth || 420
+  let left = payload.rect.left - tipW / 2 + payload.rect.width / 2
   left = Math.max(12, Math.min(window.innerWidth - tipW - 12, left))
-  const top = Math.max(12, payload.rect.top - tipH - 12)
+
+  let top = payload.rect.top - tipH - 10
+  if (top < 12) {
+    top = Math.min(window.innerHeight - tipH - 12, payload.rect.bottom + 10)
+  }
+  top = Math.max(12, top)
+
   tooltip.value.left = left
   tooltip.value.top = top
+}
+
+function onTooltipMouseEnter() {
+  if (tooltipHideTimer !== null) {
+    clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = null
+  }
+}
+
+function onTooltipMouseLeave() {
+  tooltipHideTimer = window.setTimeout(() => {
+    tooltip.value.visible = false
+  }, 80)
 }
 
 function openCreateService() {
@@ -506,29 +689,101 @@ onMounted(async () => {
 onUnmounted(() => {
   if (refreshTimer !== null) clearInterval(refreshTimer)
   if (refreshedTimer !== null) clearTimeout(refreshedTimer)
+  if (tooltipHideTimer !== null) clearTimeout(tooltipHideTimer)
   if (sortableInstance) sortableInstance.destroy()
 })
 </script>
 
 <template>
-  <!-- Floating Tooltip -->
+  <!-- Floating Tooltip (Scrollable Timeline) -->
   <div
     v-show="tooltip.visible && tooltip.cell"
     ref="tooltipRef"
     class="ts-floating-tooltip"
     :style="{ left: `${tooltip.left}px`, top: `${tooltip.top}px` }"
+    @mouseenter="onTooltipMouseEnter"
+    @mouseleave="onTooltipMouseLeave"
   >
     <template v-if="tooltip.cell">
-      <div>
-        <b>{{ tooltip.cell.date }}</b> | {{ tooltip.cell.onlinePercent.toFixed(1) }}%
+      <div
+        class="flex items-center justify-between gap-3 px-4 py-2.5 border-b shrink-0"
+        :class="isDark ? 'border-white/10' : 'border-black/10'"
+      >
+        <span class="font-semibold text-sm">{{ tooltip.cell.date }}</span>
+        <span
+          class="px-2 py-0.5 rounded-full text-xs font-medium"
+          :class="
+            !tooltip.cell.hasData
+              ? isDark
+                ? 'bg-white/10 text-neutral-300'
+                : 'bg-neutral-100 text-neutral-600'
+              : tooltip.cell.onlinePercent >= 99.9
+                ? 'bg-[#2fcc66]/15 text-[#2fcc66]'
+                : tooltip.cell.onlinePercent >= 90
+                  ? 'bg-[#e9a420]/15 text-[#e9a420]'
+                  : 'bg-[#e92020]/15 text-[#e92020]'
+          "
+        >
+          {{ tooltip.cell.onlinePercent.toFixed(1) }}% {{ t('chart.online') }}
+        </span>
       </div>
-      <div v-if="!tooltip.cell.hasData">{{ t('chart.no.data') }}</div>
-      <div v-else-if="tooltip.cell.incidents.length === 0">{{ t('chart.no.incident') }}</div>
-      <div v-else class="space-y-0.5 mt-1">
-        <div v-for="(inc, idx) in tooltip.cell.incidents" :key="idx">
-          <b>{{ formatTime(inc.start) }}</b>
-          {{ t(`status.label.${inc.status}`) }}
-          <span v-if="inc.reason"> | {{ inc.reason }}</span>
+
+      <div class="px-4 py-3 overflow-y-auto flex-1 min-h-0">
+        <div v-if="!tooltip.cell.hasData" class="text-xs opacity-65">
+          {{ t('chart.no.data') }}
+        </div>
+        <div v-else-if="tooltip.cell.incidents.length === 0" class="text-xs opacity-65">
+          {{ t('chart.no.incident') }}
+        </div>
+        <div
+          v-else
+          class="relative pl-4 space-y-3 border-l-2 ml-1.5"
+          :class="isDark ? 'border-white/15' : 'border-black/10'"
+        >
+          <div
+            v-for="(inc, idx) in tooltipMergedIncidents"
+            :key="idx"
+            class="relative"
+          >
+            <span
+              class="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full ring-2"
+              :class="[
+                inc.status === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]',
+                isDark ? 'ring-[#202023]' : 'ring-white',
+              ]"
+            />
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-1.5 font-medium">
+                <span>
+                  {{ formatTime(inc.start) }}
+                  <template v-if="inc.end"> - {{ formatTime(inc.end) }}</template>
+                  <template v-else> - {{ t('incidents.ongoing') }}</template>
+                </span>
+                <span
+                  class="font-semibold"
+                  :class="inc.status === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
+                >
+                  {{ t(`status.label.${inc.status}`) }}
+                </span>
+                <span
+                  v-if="inc.count > 1"
+                  class="px-1.5 py-0.5 rounded text-[11px]"
+                  :class="isDark ? 'bg-white/10 text-neutral-200' : 'bg-black/5 text-neutral-700'"
+                >
+                  {{ inc.count }}{{ t('incidents.times') }}
+                </span>
+              </div>
+              <span
+                class="px-1.5 py-0.5 rounded text-[11px] shrink-0 opacity-80"
+                :class="isDark ? 'bg-white/10' : 'bg-black/5'"
+              >
+                {{ formatSeconds(inc.totalSec) }}
+              </span>
+            </div>
+            <div v-if="inc.reason" class="text-xs opacity-75 mt-0.5 break-words">
+              {{ inc.reason }}
+            </div>
+          </div>
         </div>
       </div>
     </template>
@@ -773,7 +1028,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-2.5">
               <span class="text-lg font-semibold tracking-tight">{{ item.date }}</span>
               <span
-                v-if="item.auto_incidents.some((a) => a.end === null)"
+                v-if="isDayOngoing(item)"
                 class="px-2 py-0.5 rounded-full text-xs font-medium bg-[#ff5a5a]/15 text-[#e92020]"
               >
                 {{ t('incidents.ongoing') }}
@@ -810,43 +1065,146 @@ onUnmounted(() => {
             v-html="item.html"
           />
 
-          <!-- Auto-detected Service Alerts -->
+          <!-- Auto-detected Service Alerts (Grouped by Service per Day) -->
           <div v-if="item.auto_incidents.length > 0" class="space-y-2">
             <div
-              v-for="(inc, idx) in item.auto_incidents"
-              :key="`${inc.service_id}-${inc.start}-${idx}`"
-              class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 rounded-lg px-3 py-2 text-sm"
+              v-for="grp in groupAutoIncidents(item.auto_incidents, item.date)"
+              :key="`${item.date}-${grp.service_id}`"
+              class="rounded-lg text-sm overflow-hidden"
               :class="isDark ? 'bg-white/5' : 'bg-neutral-100/80'"
             >
-              <div class="flex items-start sm:items-center gap-2 min-w-0">
-                <span
-                  class="w-2 h-2 rounded-full shrink-0 mt-1.5 sm:mt-0"
-                  :class="inc.status === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
-                />
-                <span class="font-medium shrink-0">{{ inc.service_name }}</span>
-                <span
-                  class="text-xs font-semibold shrink-0"
-                  :class="inc.status === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
-                >
-                  {{ t(`status.label.${inc.status}`) }}
-                </span>
-                <span v-if="inc.reason" class="text-xs opacity-75 truncate" :title="inc.reason">
-                  · {{ inc.reason }}
-                </span>
+              <!-- Single Incident Row -->
+              <div
+                v-if="grp.count === 1"
+                class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2"
+              >
+                <div class="flex items-start sm:items-center gap-2 min-w-0">
+                  <span
+                    class="w-2 h-2 rounded-full shrink-0 mt-1.5 sm:mt-0"
+                    :class="grp.worstStatus === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
+                  />
+                  <span class="font-medium shrink-0">{{ grp.service_name }}</span>
+                  <span
+                    class="text-xs font-semibold shrink-0"
+                    :class="grp.worstStatus === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
+                  >
+                    {{ t(`status.label.${grp.worstStatus}`) }}
+                  </span>
+                  <span
+                    v-if="grp.latestReason"
+                    class="text-xs opacity-75 truncate"
+                    :title="grp.latestReason"
+                  >
+                    · {{ grp.latestReason }}
+                  </span>
+                </div>
+                <div class="flex items-center gap-1.5 text-xs opacity-70 shrink-0 pl-4 sm:pl-0">
+                  <Clock class="w-3 h-3" />
+                  <span>
+                    {{ formatTime(grp.records[0].start) }} -
+                    {{ grp.records[0].end ? formatTime(grp.records[0].end) : t('incidents.ongoing') }}
+                  </span>
+                  <span
+                    class="px-1.5 py-0.5 rounded text-[11px]"
+                    :class="isDark ? 'bg-white/10' : 'bg-black/5'"
+                  >
+                    {{ formatDuration(grp.records[0].start, grp.records[0].end, nowUnix) }}
+                  </span>
+                </div>
               </div>
-              <div class="flex items-center gap-1.5 text-xs opacity-70 shrink-0 pl-4 sm:pl-0">
-                <Clock class="w-3 h-3" />
-                <span>
-                  {{ formatTime(inc.start) }} -
-                  {{ inc.end ? formatTime(inc.end) : t('incidents.ongoing') }}
-                </span>
-                <span
-                  class="px-1.5 py-0.5 rounded text-[11px]"
-                  :class="isDark ? 'bg-white/10' : 'bg-black/5'"
+
+              <!-- Grouped Multiple Incidents Summary + Collapsible Details -->
+              <template v-else>
+                <button
+                  type="button"
+                  class="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2 text-left cursor-pointer transition-colors"
+                  :class="isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'"
+                  @click="toggleGroup(item.date, grp.service_id)"
                 >
-                  {{ formatDuration(inc.start, inc.end, nowUnix) }}
-                </span>
-              </div>
+                  <div class="flex items-start sm:items-center gap-2 min-w-0">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0 mt-1.5 sm:mt-0"
+                      :class="grp.worstStatus === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
+                    />
+                    <span class="font-medium shrink-0">{{ grp.service_name }}</span>
+                    <span
+                      class="text-xs font-semibold shrink-0"
+                      :class="grp.worstStatus === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
+                    >
+                      {{ t(`status.label.${grp.worstStatus}`) }}
+                    </span>
+                    <span
+                      v-if="grp.latestReason"
+                      class="text-xs opacity-75 truncate"
+                      :title="grp.latestReason"
+                    >
+                      · {{ grp.latestReason }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2 text-xs opacity-75 shrink-0 pl-4 sm:pl-0">
+                    <span
+                      class="px-1.5 py-0.5 rounded text-[11px] font-medium"
+                      :class="isDark ? 'bg-white/10 text-neutral-200' : 'bg-black/5 text-neutral-700'"
+                    >
+                      {{ grp.count }}{{ t('incidents.times') }}
+                    </span>
+                    <span>
+                      {{ t('incidents.total') }} {{ formatSeconds(grp.totalSec) }}
+                    </span>
+                    <ChevronDown
+                      class="w-3.5 h-3.5 transition-transform duration-150"
+                      :class="{ 'rotate-180': isGroupExpanded(item.date, grp.service_id) }"
+                    />
+                  </div>
+                </button>
+
+                <div
+                  v-if="isGroupExpanded(item.date, grp.service_id)"
+                  class="border-t px-3 py-2 space-y-1.5"
+                  :class="isDark ? 'border-white/10 bg-black/20' : 'border-black/5 bg-white/60'"
+                >
+                  <div
+                    v-for="(inc, idx) in mergeConsecutiveIncidents(grp.records, item.date)"
+                    :key="`${inc.start}-${idx}`"
+                    class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span
+                        class="w-1.5 h-1.5 rounded-full shrink-0"
+                        :class="inc.status === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]'"
+                      />
+                      <span
+                        class="font-medium shrink-0"
+                        :class="inc.status === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
+                      >
+                        {{ t(`status.label.${inc.status}`) }}
+                      </span>
+                      <span
+                        v-if="inc.count > 1"
+                        class="px-1.5 py-0.5 rounded text-[11px] shrink-0"
+                        :class="isDark ? 'bg-white/10 text-neutral-200' : 'bg-black/5 text-neutral-700'"
+                      >
+                        {{ inc.count }}{{ t('incidents.times') }}
+                      </span>
+                      <span v-if="inc.reason" class="opacity-75 truncate" :title="inc.reason">
+                        {{ inc.reason }}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-1.5 opacity-70 shrink-0 pl-3.5 sm:pl-0">
+                      <span>
+                        {{ formatTime(inc.start) }} -
+                        {{ inc.end ? formatTime(inc.end) : t('incidents.ongoing') }}
+                      </span>
+                      <span
+                        class="px-1.5 py-0.5 rounded text-[11px]"
+                        :class="isDark ? 'bg-white/10' : 'bg-black/5'"
+                      >
+                        {{ formatSeconds(inc.totalSec) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -862,28 +1220,94 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="incidentPages > 1" class="flex justify-center mt-6">
-        <nav class="inline-flex rounded-lg overflow-hidden border" :class="isDark ? 'border-white/15' : 'border-black/15'">
+      <div v-if="incidentPages > 1" class="flex flex-wrap items-center justify-center gap-3 mt-6">
+        <nav
+          class="inline-flex rounded-lg overflow-hidden border"
+          :class="isDark ? 'border-white/15' : 'border-black/15'"
+        >
           <button
-            v-for="p in incidentPages"
-            :key="p"
             type="button"
-            class="px-3 py-1.5 text-sm cursor-pointer border-r last:border-r-0 transition-colors"
-            :class="[
-              isDark ? 'border-white/15' : 'border-black/15',
-              p === incidentPage
-                ? isDark
-                  ? 'bg-white/20 text-white font-medium'
-                  : 'bg-neutral-200 text-neutral-900 font-medium'
-                : isDark
-                  ? 'bg-transparent text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
-                  : 'bg-white/70 text-neutral-600 hover:bg-neutral-100',
-            ]"
-            @click="loadIncidents(p)"
+            :disabled="incidentPage <= 1"
+            class="px-2.5 py-1.5 text-sm border-r cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            :class="
+              isDark
+                ? 'border-white/15 text-neutral-300 hover:bg-white/10'
+                : 'border-black/15 bg-white/70 text-neutral-600 hover:bg-neutral-100'
+            "
+            @click="loadIncidents(incidentPage - 1)"
           >
-            {{ p }}
+            <ChevronLeft class="w-4 h-4" />
+          </button>
+
+          <template v-for="(p, idx) in visiblePages" :key="`p-${idx}`">
+            <span
+              v-if="p === '...'"
+              class="px-2.5 py-1.5 text-sm border-r select-none opacity-60"
+              :class="isDark ? 'border-white/15' : 'border-black/15 bg-white/70'"
+            >
+              ...
+            </span>
+            <button
+              v-else
+              type="button"
+              class="px-3 py-1.5 text-sm cursor-pointer border-r transition-colors"
+              :class="[
+                isDark ? 'border-white/15' : 'border-black/15',
+                p === incidentPage
+                  ? isDark
+                    ? 'bg-white/20 text-white font-medium'
+                    : 'bg-neutral-200 text-neutral-900 font-medium'
+                  : isDark
+                    ? 'bg-transparent text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
+                    : 'bg-white/70 text-neutral-600 hover:bg-neutral-100',
+              ]"
+              @click="loadIncidents(p)"
+            >
+              {{ p }}
+            </button>
+          </template>
+
+          <button
+            type="button"
+            :disabled="incidentPage >= incidentPages"
+            class="px-2.5 py-1.5 text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            :class="
+              isDark
+                ? 'text-neutral-300 hover:bg-white/10'
+                : 'bg-white/70 text-neutral-600 hover:bg-neutral-100'
+            "
+            @click="loadIncidents(incidentPage + 1)"
+          >
+            <ChevronRight class="w-4 h-4" />
           </button>
         </nav>
+
+        <form class="inline-flex items-center gap-1.5 text-xs" @submit.prevent="jumpToPage">
+          <span class="opacity-70">{{ t('pagination.jump') }}</span>
+          <input
+            v-model="jumpPageInput"
+            type="number"
+            min="1"
+            :max="incidentPages"
+            class="w-14 h-8 rounded-lg border px-2 text-center text-xs outline-none focus:ring-1"
+            :class="
+              isDark
+                ? 'bg-[#141416] border-white/15 text-neutral-200 focus:ring-neutral-500'
+                : 'bg-white/80 border-black/15 text-neutral-700 focus:ring-neutral-400'
+            "
+          />
+          <button
+            type="submit"
+            class="h-8 px-2.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors"
+            :class="
+              isDark
+                ? 'bg-white/5 hover:bg-white/10 text-neutral-200 border-white/15'
+                : 'bg-white/80 hover:bg-neutral-100 text-neutral-700 border-black/15'
+            "
+          >
+            {{ t('pagination.go') }}
+          </button>
+        </form>
       </div>
     </div>
 

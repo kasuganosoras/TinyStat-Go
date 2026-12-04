@@ -229,12 +229,25 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	svcByID := make(map[int64]model.Service, len(services))
+	for _, svc := range services {
+		svcByID[svc.ID] = svc
+	}
+
 	byService := make(map[int64][]model.DayStatus)
 	for _, st := range statuses {
+		svc := svcByID[st.Service]
+		incidents := make([]model.StatusIncident, len(st.Incident))
+		for i, inc := range st.Incident {
+			if svc.Extra.HideSensitive && inc.Reason != "" {
+				inc.Reason = MaskSensitiveReason(inc.Reason, svc.Host)
+			}
+			incidents[i] = inc
+		}
 		byService[st.Service] = append(byService[st.Service], model.DayStatus{
 			Date:     st.Date,
 			Status:   st.Status,
-			Incident: st.Incident,
+			Incident: incidents,
 		})
 	}
 
@@ -245,10 +258,11 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 			data = []model.DayStatus{}
 		}
 		logs = append(logs, model.ServiceLog{
-			ID:   svc.ID,
-			Name: svc.Name,
-			Sort: svc.Sort,
-			Data: data,
+			ID:          svc.ID,
+			Name:        svc.Name,
+			Description: svc.Description,
+			Sort:        svc.Sort,
+			Data:        data,
 		})
 	}
 
@@ -342,6 +356,11 @@ func (s *Server) handleGetIncidents(w http.ResponseWriter, r *http.Request) {
 		autos := autoMap[d]
 		if autos == nil {
 			autos = []database.ServiceAutoIncident{}
+		}
+		for i := range autos {
+			if autos[i].HideSensitive && autos[i].Reason != "" {
+				autos[i].Reason = MaskSensitiveReason(autos[i].Reason, autos[i].ServiceHost)
+			}
 		}
 		// Sort auto incidents by start time descending so newest is first.
 		for i := 0; i < len(autos); i++ {
@@ -469,17 +488,19 @@ func (s *Server) handleEditConfig(w http.ResponseWriter, r *http.Request, _ Sess
 }
 
 type serviceRequest struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Type      string `json:"type"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Status    *int   `json:"status"`
-	Response  string `json:"response"`
-	SSLVerify bool   `json:"ssl_verify"`
-	Method    string `json:"method"`
-	Data      string `json:"data"`
-	Headers   string `json:"headers"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	Type          string `json:"type"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Status        *int   `json:"status"`
+	Response      string `json:"response"`
+	SSLVerify     bool   `json:"ssl_verify"`
+	Method        string `json:"method"`
+	Data          string `json:"data"`
+	Headers       string `json:"headers"`
+	HideSensitive bool   `json:"hide_sensitive"`
 }
 
 func (s *Server) handleGetService(w http.ResponseWriter, r *http.Request, _ SessionData) {
@@ -836,6 +857,9 @@ func (s *Server) handleRSS(w http.ResponseWriter, r *http.Request) {
 			}
 			statusLabel := i18n.T(loc, "status.label."+inc.Status)
 			reason := inc.Reason
+			if inc.HideSensitive && reason != "" {
+				reason = MaskSensitiveReason(reason, inc.ServiceHost)
+			}
 			if reason == "" {
 				reason = i18n.T(loc, "notify.reason.none")
 			}
@@ -888,6 +912,10 @@ func (s *Server) validateService(req serviceRequest) (model.Service, string) {
 	if utf8.RuneCountInString(name) > 64 {
 		return model.Service{}, i18n.T(loc, "error.name.length")
 	}
+	description := strings.TrimSpace(req.Description)
+	if utf8.RuneCountInString(description) > 512 {
+		return model.Service{}, i18n.T(loc, "error.description.length")
+	}
 
 	svcType := strings.ToLower(strings.TrimSpace(req.Type))
 	host := strings.TrimSpace(req.Host)
@@ -898,7 +926,7 @@ func (s *Server) validateService(req serviceRequest) (model.Service, string) {
 	var port int
 	var statusPtr *int
 	var response string
-	extra := model.ServiceExtra{Method: "GET"}
+	extra := model.ServiceExtra{Method: "GET", HideSensitive: req.HideSensitive}
 
 	switch svcType {
 	case "tcp", "udp":
@@ -949,18 +977,20 @@ func (s *Server) validateService(req serviceRequest) (model.Service, string) {
 			headers = append(headers, line)
 		}
 		extra = model.ServiceExtra{
-			SSLVerify: req.SSLVerify,
-			Method:    method,
-			Data:      req.Data,
-			Headers:   headers,
+			SSLVerify:     req.SSLVerify,
+			Method:        method,
+			Data:          req.Data,
+			Headers:       headers,
+			HideSensitive: req.HideSensitive,
 		}
 	default:
 		return model.Service{}, i18n.T(loc, "error.type.invalid")
 	}
 
 	return model.Service{
-		Name:     name,
-		Type:     svcType,
+		Name:        name,
+		Description: description,
+		Type:        svcType,
 		Host:     host,
 		Port:     port,
 		Status:   statusPtr,

@@ -31,6 +31,7 @@ export interface DayStatus {
 export interface ServiceLog {
   id: number
   name: string
+  description: string
   sort: number
   data: DayStatus[]
 }
@@ -72,11 +73,13 @@ export interface ServiceExtra {
   method: string
   data: string
   headers: string[]
+  hide_sensitive: boolean
 }
 
 export interface ServiceDetail {
   id: number
   name: string
+  description: string
   type: 'http' | 'tcp' | 'udp' | 'icmp'
   host: string
   port: number
@@ -89,6 +92,7 @@ export interface ServiceDetail {
 export interface ServiceFormPayload {
   id?: number
   name: string
+  description: string
   type: 'http' | 'tcp' | 'udp' | 'icmp'
   host: string
   port: number
@@ -98,4 +102,5 @@ export interface ServiceFormPayload {
   method: string
   data: string
   headers: string
+  hide_sensitive: boolean
 }

@@ -155,6 +155,9 @@ func (e *Engine) updateDayStatus(svc model.Service, date, newStatus, reason stri
 	now := time.Now().Unix()
 
 	if existing == nil {
+		if err := e.store.ClosePreviousOpenIncidents(svc.ID, date); err != nil {
+			log.Printf("[monitor] close previous incidents for %d failed: %v", svc.ID, err)
+		}
 		incidents := []model.StatusIncident{}
 		if newStatus != "normal" {
 			incidents = append(incidents, model.StatusIncident{
@@ -194,6 +197,10 @@ func (e *Engine) updateDayStatus(svc model.Service, date, newStatus, reason stri
 			Status: newStatus,
 			Reason: reason,
 		})
+	} else {
+		if err := e.store.ClosePreviousOpenIncidents(svc.ID, date); err != nil {
+			log.Printf("[monitor] close previous incidents on recovery for %d failed: %v", svc.ID, err)
+		}
 	}
 
 	if err := e.store.UpsertDayStatus(svc.ID, date, newStatus, incidents); err != nil {

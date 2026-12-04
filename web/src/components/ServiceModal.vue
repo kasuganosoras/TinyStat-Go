@@ -19,6 +19,7 @@ const emit = defineEmits<{
 const form = reactive({
   id: 0,
   name: '',
+  description: '',
   type: 'http' as 'http' | 'tcp' | 'udp' | 'icmp',
   host: '',
   port: '',
@@ -28,6 +29,7 @@ const form = reactive({
   method: 'GET',
   data: '',
   headers: '',
+  hide_sensitive: '0',
 })
 
 watch(
@@ -37,6 +39,7 @@ watch(
     if (mode === 'edit' && svc) {
       form.id = svc.id
       form.name = svc.name || ''
+      form.description = svc.description || ''
       form.type = svc.type || 'http'
       form.host = svc.host || ''
       form.port = svc.port ? String(svc.port) : ''
@@ -46,9 +49,11 @@ watch(
       form.method = svc.extra?.method || 'GET'
       form.data = svc.extra?.data || ''
       form.headers = (svc.extra?.headers || []).join('\n')
+      form.hide_sensitive = svc.extra?.hide_sensitive ? '1' : '0'
     } else {
       form.id = 0
       form.name = ''
+      form.description = ''
       form.type = 'http'
       form.host = ''
       form.port = ''
@@ -58,6 +63,7 @@ watch(
       form.method = 'GET'
       form.data = ''
       form.headers = ''
+      form.hide_sensitive = '0'
     }
   },
   { immediate: true },
@@ -66,6 +72,7 @@ watch(
 function onSubmit() {
   const payload: ServiceFormPayload = {
     name: form.name,
+    description: form.description,
     type: form.type,
     host: form.host,
     port: form.port ? parseInt(form.port, 10) || 0 : 0,
@@ -75,6 +82,7 @@ function onSubmit() {
     method: form.method,
     data: form.data,
     headers: form.headers,
+    hide_sensitive: form.hide_sensitive === '1',
   }
   if (props.mode === 'edit') {
     payload.id = form.id
@@ -149,6 +157,31 @@ function onSubmit() {
               :class="isDark ? 'bg-[#141416] border-white/15 focus:ring-neutral-500' : 'bg-white border-neutral-300 focus:ring-neutral-400'"
             />
             <small class="block mt-1 text-xs opacity-65">{{ t('edit.service.port.desc') }}</small>
+          </div>
+
+          <div class="sm:col-span-2">
+            <label class="block text-sm font-semibold mb-1">{{ t('edit.service.description') }}</label>
+            <textarea
+              v-model="form.description"
+              rows="2"
+              :placeholder="t('edit.service.description')"
+              class="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2"
+              :class="isDark ? 'bg-[#141416] border-white/15 focus:ring-neutral-500' : 'bg-white border-neutral-300 focus:ring-neutral-400'"
+            />
+            <small class="block mt-1 text-xs opacity-65">{{ t('edit.service.description.desc') }}</small>
+          </div>
+
+          <div class="sm:col-span-2">
+            <label class="block text-sm font-semibold mb-1">{{ t('edit.service.hide_sensitive') }}</label>
+            <select
+              v-model="form.hide_sensitive"
+              class="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2"
+              :class="isDark ? 'bg-[#141416] border-white/15 focus:ring-neutral-500' : 'bg-white border-neutral-300 focus:ring-neutral-400'"
+            >
+              <option value="0">{{ t('edit.service.no') }}</option>
+              <option value="1">{{ t('edit.service.yes') }}</option>
+            </select>
+            <small class="block mt-1 text-xs opacity-65">{{ t('edit.service.hide_sensitive.desc') }}</small>
           </div>
         </div>
 

@@ -150,3 +150,33 @@ func TestCheckHTTP(t *testing.T) {
 		t.Fatalf("expected HTTP check to fail on missing response body")
 	}
 }
+
+func TestClosePreviousOpenIncidents(t *testing.T) {
+	store := openTestStore(t)
+	svc := model.Service{Name: "CrossDay", Type: "tcp", Host: "127.0.0.1", Port: 80}
+	if err := store.CreateService(&svc); err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+
+	yesterday := time.Now().AddDate(0, 0, -1).Format("2006.01.02")
+	today := time.Now().Format("2006.01.02")
+	startTs := time.Now().Add(-25 * time.Hour).Unix()
+
+	if err := store.UpsertDayStatus(svc.ID, yesterday, "error", []model.StatusIncident{
+		{Start: startTs, End: nil, Status: "error", Reason: "502 Bad Gateway"},
+	}); err != nil {
+		t.Fatalf("insert yesterday: %v", err)
+	}
+
+	if err := store.ClosePreviousOpenIncidents(svc.ID, today); err != nil {
+		t.Fatalf("close previous open incidents: %v", err)
+	}
+
+	ds, err := store.GetDayStatus(svc.ID, yesterday)
+	if err != nil || ds == nil || len(ds.Incident) != 1 {
+		t.Fatalf("expected yesterday record, got %+v, err=%v", ds, err)
+	}
+	if ds.Incident[0].End == nil {
+		t.Fatalf("expected yesterday incident End to be closed")
+	}
+}
