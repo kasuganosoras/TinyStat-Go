@@ -83,13 +83,14 @@ func runServe(cfg *config.Config, store *database.Store, withCron bool) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	srv := api.NewServer(cfg, store, web.DistFS())
+
 	if withCron {
 		engine := monitor.NewEngine(cfg, store)
+		engine.OnStatusChange = srv.InvalidateCache
 		go engine.Start(ctx)
 		log.Printf("[tinystat] Monitor engine started (interval=%ds)", cfg.General.CheckInterval)
 	}
-
-	srv := api.NewServer(cfg, store, web.DistFS())
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	httpServer := &http.Server{
 		Addr:              addr,

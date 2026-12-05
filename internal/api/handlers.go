@@ -37,6 +37,7 @@ type Server struct {
 	sessions     *SessionManager
 	loginLimiter *RateLimiter
 	subLimiter   *RateLimiter
+	cache        *MemoryCache
 	staticFS     fs.FS
 }
 
@@ -48,8 +49,14 @@ func NewServer(cfg *config.Config, store *database.Store, staticFS fs.FS) *Serve
 		sessions:     NewSessionManager(24*time.Hour, cfg.Server.CookieSecure, cfg.Server.TrustProxy),
 		loginLimiter: NewRateLimiter(5, 5*time.Minute),
 		subLimiter:   NewRateLimiter(10, 5*time.Minute),
+		cache:        NewMemoryCache(),
 		staticFS:     staticFS,
 	}
+}
+
+// InvalidateCache clears all cached incident and calendar responses.
+func (s *Server) InvalidateCache() {
+	s.cache.Clear()
 }
 
 // Handler returns the root HTTP handler with security middleware.
@@ -59,6 +66,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("GET /api/logs", s.handleGetLogs)
 	mux.HandleFunc("GET /api/incidents", s.handleGetIncidents)
+	mux.HandleFunc("GET /api/incidents/calendar", s.handleGetIncidentsCalendar)
 
 	mux.HandleFunc("GET /api/incident", s.requireAuth(s.handleGetIncident))
 	mux.HandleFunc("POST /api/incident", s.requireAuthCSRF(s.handleEditIncident))
@@ -286,6 +294,14 @@ func (s *Server) handleGetIncidents(w http.ResponseWriter, r *http.Request) {
 		filter = "events"
 	}
 
+	cacheKey := fmt.Sprintf("incidents:%s:%d", filter, page)
+	if cached, ok := s.cache.Get(cacheKey); ok {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached)
+		return
+	}
+
 	const pageSize = 10
 	today := time.Now()
 	todayStr := today.Format("2006.01.02")
@@ -377,14 +393,144 @@ func (s *Server) handleGetIncidents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"code":   200,
 		"page":   page,
 		"pages":  pages,
 		"filter": filter,
 		"date":   todayStr,
 		"items":  items,
-	})
+	}
+	if rawJSON, err := json.Marshal(payload); err == nil {
+		s.cache.Set(cacheKey, rawJSON, 10*time.Minute)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawJSON)
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleGetIncidentsCalendar(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	todayStr := now.Format("2006.01.02")
+
+	firstOfCurrentMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+
+	earliestMonthFirst := firstOfCurrentMonth.AddDate(0, -2, 0)
+	if earliestStr, err := s.store.GetEarliestRecordDate(); err == nil && earliestStr != "" {
+		if parsed, err := time.ParseInLocation("2006.01.02", earliestStr, now.Location()); err == nil {
+			cand := time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, now.Location())
+			if cand.Before(earliestMonthFirst) {
+				earliestMonthFirst = cand
+			}
+		}
+	}
+
+	minOffset := (earliestMonthFirst.Year()-firstOfCurrentMonth.Year())*12 + int(earliestMonthFirst.Month()-firstOfCurrentMonth.Month()) + 2
+	if minOffset > 0 {
+		minOffset = 0
+	}
+	// Align minOffset down to a multiple of 3 so the earliest month is always reachable.
+	if rem := (-minOffset) % 3; rem != 0 {
+		minOffset -= (3 - rem)
+	}
+
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v <= 0 {
+			offset = v
+		}
+	}
+	if offset < minOffset {
+		offset = minOffset
+	}
+
+	cacheKey := fmt.Sprintf("calendar:%d", offset)
+	if cached, ok := s.cache.Get(cacheKey); ok {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached)
+		return
+	}
+
+	endMonthFirst := firstOfCurrentMonth.AddDate(0, offset, 0)
+	startMonth := endMonthFirst.AddDate(0, -2, 0)
+	canPrev := startMonth.After(earliestMonthFirst)
+	endDay := endMonthFirst.AddDate(0, 1, -1)
+	if endDay.After(now) {
+		endDay = now
+	}
+
+	var dates []string
+	for d := startMonth; !d.After(endDay); d = d.AddDate(0, 0, 1) {
+		dates = append(dates, d.Format("2006.01.02"))
+	}
+
+	rawMap, err := s.store.GetIncidentsByDates(dates)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
+		return
+	}
+	autoMap, err := s.store.GetAutoIncidentsByDates(dates)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
+		return
+	}
+
+	statuses, err := s.store.GetStatusInDateRange(startMonth.Format("2006.01.02"), endDay.Format("2006.01.02"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
+		return
+	}
+	hasDataDates := make(map[string]bool)
+	for _, st := range statuses {
+		hasDataDates[st.Date] = true
+	}
+
+	manualHTML := make(map[string]string)
+	for d, md := range rawMap {
+		if strings.TrimSpace(md) != "" {
+			manualHTML[d] = RenderMarkdownSafe(md)
+		}
+	}
+
+	autoIncidents := make(map[string][]database.ServiceAutoIncident)
+	for d, list := range autoMap {
+		if len(list) == 0 {
+			continue
+		}
+		for i := range list {
+			if list[i].HideSensitive && list[i].Reason != "" {
+				list[i].Reason = MaskSensitiveReason(list[i].Reason, list[i].ServiceHost)
+			}
+		}
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].Start > list[j].Start
+		})
+		autoIncidents[d] = list
+	}
+
+	payload := map[string]any{
+		"code":           200,
+		"today":          todayStr,
+		"now_unix":       now.Unix(),
+		"offset":         offset,
+		"can_prev":       canPrev,
+		"start_month":    startMonth.Format("2006.01"),
+		"end_month":      endMonthFirst.Format("2006.01"),
+		"has_data_dates": hasDataDates,
+		"manual_html":    manualHTML,
+		"auto_incidents": autoIncidents,
+	}
+	if rawJSON, err := json.Marshal(payload); err == nil {
+		s.cache.Set(cacheKey, rawJSON, 10*time.Minute)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawJSON)
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request, _ SessionData) {
@@ -426,6 +572,7 @@ func (s *Server) handleEditIncident(w http.ResponseWriter, r *http.Request, sess
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
 		return
 	}
+	s.cache.Clear()
 	writeJSON(w, http.StatusOK, map[string]any{"code": 200, "message": "OK"})
 }
 
@@ -541,6 +688,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request, _ S
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
 		return
 	}
+	s.cache.Clear()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":    200,
 		"message": i18n.T(s.cfg.General.Locale, "success.service.created"),
@@ -578,6 +726,7 @@ func (s *Server) handleEditService(w http.ResponseWriter, r *http.Request, _ Ses
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
 		return
 	}
+	s.cache.Clear()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":    200,
 		"message": i18n.T(s.cfg.General.Locale, "success.service.updated"),
@@ -596,6 +745,7 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request, _ S
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": 500, "message": "Database error"})
 		return
 	}
+	s.cache.Clear()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":    200,
 		"message": i18n.T(s.cfg.General.Locale, "success.service.deleted"),

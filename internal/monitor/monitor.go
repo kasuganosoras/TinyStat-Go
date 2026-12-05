@@ -33,9 +33,10 @@ type CheckResult struct {
 
 // Engine periodically probes all configured services concurrently.
 type Engine struct {
-	cfg   *config.Config
-	store *database.Store
-	mu    sync.Mutex
+	cfg            *config.Config
+	store          *database.Store
+	mu             sync.Mutex
+	OnStatusChange func()
 }
 
 // NewEngine creates a new monitoring engine.
@@ -171,6 +172,9 @@ func (e *Engine) updateDayStatus(svc model.Service, date, newStatus, reason stri
 			log.Printf("[monitor] insert day status for %d failed: %v", svc.ID, err)
 			return
 		}
+		if e.OnStatusChange != nil {
+			e.OnStatusChange()
+		}
 		if newStatus != "normal" {
 			go notify.SendAll(e.cfg, e.store, svc.ID, svc.Name, newStatus, reason)
 		}
@@ -206,6 +210,9 @@ func (e *Engine) updateDayStatus(svc model.Service, date, newStatus, reason stri
 	if err := e.store.UpsertDayStatus(svc.ID, date, newStatus, incidents); err != nil {
 		log.Printf("[monitor] update day status for %d failed: %v", svc.ID, err)
 		return
+	}
+	if e.OnStatusChange != nil {
+		e.OnStatusChange()
 	}
 	go notify.SendAll(e.cfg, e.store, svc.ID, svc.Name, newStatus, reason)
 }

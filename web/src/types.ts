@@ -68,6 +68,19 @@ export interface IncidentsResponse {
   items: IncidentItem[]
 }
 
+export interface IncidentsCalendarResponse {
+  code: number
+  today: string
+  now_unix: number
+  offset: number
+  can_prev: boolean
+  start_month: string
+  end_month: string
+  has_data_dates: Record<string, boolean>
+  manual_html: Record<string, string>
+  auto_incidents: Record<string, AutoIncident[]>
+}
+
 export interface ServiceExtra {
   ssl_verify: boolean
   method: string

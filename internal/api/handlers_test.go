@@ -263,3 +263,43 @@ func TestMaskSensitiveReason(t *testing.T) {
 		t.Fatalf("expected IPv6 masked, got: %s", r2)
 	}
 }
+
+func TestIncidentsCacheInvalidation(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	handler := srv.Handler()
+
+	// Login as admin
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"admin","password":"secret123"}`))
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	var loginResp struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+	cookies := loginRec.Result().Cookies()
+
+	// Populate calendar cache
+	calReq1 := httptest.NewRequest(http.MethodGet, "/api/incidents/calendar?offset=0", nil)
+	calRec1 := httptest.NewRecorder()
+	handler.ServeHTTP(calRec1, calReq1)
+	if calRec1.Code != http.StatusOK || strings.Contains(calRec1.Body.String(), "Cached Maintenance") {
+		t.Fatalf("unexpected initial calendar response: %d %s", calRec1.Code, calRec1.Body.String())
+	}
+
+	// Edit incident -> should invalidate cache immediately
+	editReq := httptest.NewRequest(http.MethodPost, "/api/incident", strings.NewReader(`{"date":"2026.12.05","incident":"Cached Maintenance"}`))
+	editReq.AddCookie(cookies[0])
+	editReq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	editRec := httptest.NewRecorder()
+	handler.ServeHTTP(editRec, editReq)
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 edit incident, got %d", editRec.Code)
+	}
+
+	calReq2 := httptest.NewRequest(http.MethodGet, "/api/incidents/calendar?offset=0", nil)
+	calRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(calRec2, calReq2)
+	if !strings.Contains(calRec2.Body.String(), "Cached Maintenance") {
+		t.Fatalf("expected invalidated cache to return updated incident, got: %s", calRec2.Body.String())
+	}
+}

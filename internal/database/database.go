@@ -84,8 +84,10 @@ func (s *Store) EnsureSchema() error {
 	// Safely add description column if migrating from an older schema without it.
 	if s.DBType == "mysql" {
 		_, _ = s.DB.Exec("ALTER TABLE `services` ADD COLUMN `description` text NULL AFTER `name`")
+		_, _ = s.DB.Exec("CREATE INDEX `idx_status_date` ON `status` (`date`)")
 	} else {
 		_, _ = s.DB.Exec("ALTER TABLE services ADD COLUMN description TEXT NULL")
+		_, _ = s.DB.Exec("CREATE INDEX IF NOT EXISTS idx_status_date ON status(date)")
 	}
 	return nil
 }
@@ -468,11 +470,56 @@ func (s *Store) GetDayStatus(serviceID int64, date string) (*model.DayStatus, er
 	return &ds, nil
 }
 
+// GetEarliestRecordDate returns the earliest YYYY.MM.DD date present in `status` or `incidents`.
+func (s *Store) GetEarliestRecordDate() (string, error) {
+	var earliest string
+	var minStatus, minInc sql.NullString
+	if err := s.DB.QueryRow("SELECT MIN(`date`) FROM `status`").Scan(&minStatus); err != nil {
+		return "", err
+	}
+	if err := s.DB.QueryRow("SELECT MIN(`date`) FROM `incidents`").Scan(&minInc); err != nil {
+		return "", err
+	}
+	if minStatus.Valid && minStatus.String != "" {
+		earliest = minStatus.String
+	}
+	if minInc.Valid && minInc.String != "" {
+		if earliest == "" || minInc.String < earliest {
+			earliest = minInc.String
+		}
+	}
+	return earliest, nil
+}
+
 // GetRecentStatusSince returns status rows for all services on or after startDate (YYYY.MM.DD).
 func (s *Store) GetRecentStatusSince(startDate string) ([]model.DayStatus, error) {
 	rows, err := s.DB.Query(
 		"SELECT `id`, `service`, `date`, `status`, `incident` FROM `status` WHERE `date` >= ? ORDER BY `date` ASC, `id` ASC",
 		startDate,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []model.DayStatus
+	for rows.Next() {
+		var ds model.DayStatus
+		var incidentRaw sql.NullString
+		if err := rows.Scan(&ds.ID, &ds.Service, &ds.Date, &ds.Status, &incidentRaw); err != nil {
+			return nil, err
+		}
+		ds.Incident = parseStatusIncidents(incidentRaw.String)
+		list = append(list, ds)
+	}
+	return list, rows.Err()
+}
+
+// GetStatusInDateRange returns status rows for all services within [startDate, endDate] inclusive.
+func (s *Store) GetStatusInDateRange(startDate, endDate string) ([]model.DayStatus, error) {
+	rows, err := s.DB.Query(
+		"SELECT `id`, `service`, `date`, `status`, `incident` FROM `status` WHERE `date` >= ? AND `date` <= ? ORDER BY `date` ASC, `id` ASC",
+		startDate, endDate,
 	)
 	if err != nil {
 		return nil, err
@@ -701,6 +748,12 @@ func (s *Store) GetEventDates() ([]string, error) {
 		if err := sRows.Scan(&d, &raw); err != nil {
 			_ = sRows.Close()
 			return nil, err
+		}
+		if d == "" {
+			continue
+		}
+		if _, exists := dateSet[d]; exists {
+			continue
 		}
 		for _, inc := range parseStatusIncidents(raw) {
 			if inc.Status != "normal" {

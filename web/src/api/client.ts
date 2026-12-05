@@ -1,5 +1,6 @@
 import type {
   BootstrapData,
+  IncidentsCalendarResponse,
   IncidentsResponse,
   LogsResponse,
   ServiceDetail,
@@ -40,6 +41,8 @@ export const api = {
   getLogs: () => request<LogsResponse>('/api/logs'),
   getIncidents: (page = 1, filter: 'events' | 'all' = 'events') =>
     request<IncidentsResponse>(`/api/incidents?page=${page}&filter=${filter}`),
+  getIncidentsCalendar: (offset = 0) =>
+    request<IncidentsCalendarResponse>(`/api/incidents/calendar?offset=${offset}`),
   getIncident: (date: string) =>
     request<{ code: number; incident: string }>(`/api/incident?date=${encodeURIComponent(date)}`),
   editIncident: (date: string, incident: string) =>

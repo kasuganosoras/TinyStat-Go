@@ -4,6 +4,7 @@ import Sortable from 'sortablejs'
 import {
   AlertTriangle,
   Bell,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,6 +12,7 @@ import {
   ChevronRight,
   Clock,
   Heart,
+  List,
   LogIn,
   LogOut,
   Moon,
@@ -23,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { api, setCSRFToken } from './api/client'
+import IncidentCalendar, { type CalendarDayTooltipPayload } from './components/IncidentCalendar.vue'
 import LoginModal from './components/LoginModal.vue'
 import MarkdownModal from './components/MarkdownModal.vue'
 import ServiceChart from './components/ServiceChart.vue'
@@ -31,6 +34,7 @@ import SubscribeModal from './components/SubscribeModal.vue'
 import type {
   AutoIncident,
   IncidentItem,
+  IncidentsCalendarResponse,
   ServiceDetail,
   ServiceFormPayload,
   ServiceLog,
@@ -62,6 +66,9 @@ const incidentPage = ref(1)
 const incidentPages = ref(1)
 const jumpPageInput = ref('1')
 const incidentFilter = ref<'events' | 'all'>('events')
+const incidentViewMode = ref<'list' | 'grid'>('grid')
+const calendarOffset = ref(0)
+const calendarData = ref<IncidentsCalendarResponse | null>(null)
 const incidentShowDateInput = ref(false)
 const expandedGroups = ref<Record<string, boolean>>({})
 
@@ -169,8 +176,15 @@ function mergeConsecutiveIncidents(
 }
 
 const tooltipMergedIncidents = computed(() => {
-  if (!tooltip.value.cell) return []
-  return mergeConsecutiveIncidents(tooltip.value.cell.incidents, tooltip.value.cell.date)
+  if (tooltip.value.cell) {
+    return mergeConsecutiveIncidents(tooltip.value.cell.incidents, tooltip.value.cell.date)
+  }
+  return []
+})
+
+const tooltipCalendarGroups = computed(() => {
+  if (!tooltip.value.calDay) return []
+  return groupAutoIncidents(tooltip.value.calDay.autoIncidents, tooltip.value.calDay.date)
 })
 
 function toggleGroup(date: string, serviceId: number) {
@@ -238,11 +252,13 @@ const alertModal = ref<{ open: boolean; title: string; message: string }>({
 const tooltip = ref<{
   visible: boolean
   cell: ChartDayCell | null
+  calDay: CalendarDayTooltipPayload | null
   left: number
   top: number
 }>({
   visible: false,
   cell: null,
+  calDay: null,
   left: 0,
   top: 0,
 })
@@ -373,6 +389,34 @@ function jumpToPage() {
   loadIncidents(target)
 }
 
+async function loadIncidentsCalendar() {
+  calendarData.value = await api.getIncidentsCalendar(calendarOffset.value)
+}
+
+async function shiftCalendarRange(deltaMonths: number) {
+  if (deltaMonths < 0 && calendarData.value && !calendarData.value.can_prev) return
+  const next = Math.min(0, calendarOffset.value + deltaMonths)
+  if (next === calendarOffset.value) return
+  calendarOffset.value = next
+  try {
+    await loadIncidentsCalendar()
+  } catch {
+    showError(t('alert.error.network'))
+  }
+}
+
+async function switchIncidentViewMode(mode: 'list' | 'grid') {
+  if (incidentViewMode.value === mode) return
+  incidentViewMode.value = mode
+  if (mode === 'grid') {
+    try {
+      await loadIncidentsCalendar()
+    } catch {
+      showError(t('alert.error.network'))
+    }
+  }
+}
+
 async function switchIncidentFilter(filter: 'events' | 'all') {
   if (incidentFilter.value === filter) return
   incidentFilter.value = filter
@@ -387,7 +431,11 @@ async function refreshData(manual = false) {
   if (isRefreshing.value) return
   isRefreshing.value = true
   try {
-    await Promise.all([loadLogs(), loadIncidents(incidentPage.value)])
+    const tasks: Promise<unknown>[] = [loadLogs(), loadIncidents(incidentPage.value)]
+    if (incidentViewMode.value === 'grid') {
+      tasks.push(loadIncidentsCalendar())
+    }
+    await Promise.all(tasks)
     await nextTick()
     initSortable()
     if (manual) {
@@ -455,34 +503,57 @@ async function commitEditConfig() {
   }
 }
 
+async function positionTooltip(rect: DOMRect) {
+  await nextTick()
+  const tipH = tooltipRef.value?.offsetHeight || 120
+  const tipW = tooltipRef.value?.offsetWidth || 420
+  let left = rect.left - tipW / 2 + rect.width / 2
+  left = Math.max(12, Math.min(window.innerWidth - tipW - 12, left))
+
+  let top = rect.top - tipH - 10
+  if (top < 12) {
+    top = Math.min(window.innerHeight - tipH - 12, rect.bottom + 10)
+  }
+  top = Math.max(12, top)
+
+  tooltip.value.left = left
+  tooltip.value.top = top
+}
+
 async function handleHoverCell(payload: { cell: ChartDayCell; rect: DOMRect } | null) {
   if (!payload) {
     if (tooltipHideTimer !== null) clearTimeout(tooltipHideTimer)
     tooltipHideTimer = window.setTimeout(() => {
       tooltip.value.visible = false
-    }, 120)
+    }, 250)
     return
   }
   if (tooltipHideTimer !== null) {
     clearTimeout(tooltipHideTimer)
     tooltipHideTimer = null
   }
+  tooltip.value.calDay = null
   tooltip.value.cell = payload.cell
   tooltip.value.visible = true
-  await nextTick()
-  const tipH = tooltipRef.value?.offsetHeight || 120
-  const tipW = tooltipRef.value?.offsetWidth || 420
-  let left = payload.rect.left - tipW / 2 + payload.rect.width / 2
-  left = Math.max(12, Math.min(window.innerWidth - tipW - 12, left))
+  await positionTooltip(payload.rect)
+}
 
-  let top = payload.rect.top - tipH - 10
-  if (top < 12) {
-    top = Math.min(window.innerHeight - tipH - 12, payload.rect.bottom + 10)
+async function handleHoverCalendarDay(payload: CalendarDayTooltipPayload | null) {
+  if (!payload) {
+    if (tooltipHideTimer !== null) clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = window.setTimeout(() => {
+      tooltip.value.visible = false
+    }, 250)
+    return
   }
-  top = Math.max(12, top)
-
-  tooltip.value.left = left
-  tooltip.value.top = top
+  if (tooltipHideTimer !== null) {
+    clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = null
+  }
+  tooltip.value.cell = null
+  tooltip.value.calDay = payload
+  tooltip.value.visible = true
+  await positionTooltip(payload.rect)
 }
 
 function onTooltipMouseEnter() {
@@ -495,7 +566,7 @@ function onTooltipMouseEnter() {
 function onTooltipMouseLeave() {
   tooltipHideTimer = window.setTimeout(() => {
     tooltip.value.visible = false
-  }, 80)
+  }, 200)
 }
 
 function openCreateService() {
@@ -604,6 +675,9 @@ async function submitIncident(val: string, chosenDate?: string) {
     await api.editIncident(targetDate, val)
     incidentOpen.value = false
     await loadIncidents(incidentPage.value)
+    if (incidentViewMode.value === 'grid') {
+      await loadIncidentsCalendar()
+    }
   } catch (err) {
     showError(err instanceof Error ? err.message : t('alert.error.network'))
   } finally {
@@ -695,9 +769,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- Floating Tooltip (Scrollable Timeline) -->
+  <!-- Floating Tooltip (Scrollable Timeline for 90-day Bars & Calendar Grid) -->
   <div
-    v-show="tooltip.visible && tooltip.cell"
+    v-show="tooltip.visible && (tooltip.cell || tooltip.calDay)"
     ref="tooltipRef"
     class="ts-floating-tooltip"
     :style="{ left: `${tooltip.left}px`, top: `${tooltip.top}px` }"
@@ -782,6 +856,100 @@ onUnmounted(() => {
             </div>
             <div v-if="inc.reason" class="text-xs opacity-75 mt-0.5 break-words">
               {{ inc.reason }}
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <template v-else-if="tooltip.calDay">
+      <div
+        class="flex items-center justify-between gap-3 px-4 py-2.5 border-b shrink-0"
+        :class="isDark ? 'border-white/10' : 'border-black/10'"
+      >
+        <span class="font-semibold text-sm">{{ tooltip.calDay.date }}</span>
+        <span
+          class="px-2 py-0.5 rounded-full text-xs font-medium"
+          :class="
+            !tooltip.calDay.hasData
+              ? isDark
+                ? 'bg-white/10 text-neutral-300'
+                : 'bg-neutral-100 text-neutral-600'
+              : tooltip.calDay.onlinePercent >= 99.9
+                ? 'bg-[#2fcc66]/15 text-[#2fcc66]'
+                : tooltip.calDay.onlinePercent >= 90
+                  ? 'bg-[#e9a420]/15 text-[#e9a420]'
+                  : 'bg-[#e92020]/15 text-[#e92020]'
+          "
+        >
+          {{ tooltip.calDay.onlinePercent.toFixed(1) }}% {{ t('chart.online') }}
+        </span>
+      </div>
+
+      <div class="px-4 py-3 overflow-y-auto flex-1 min-h-0 space-y-3">
+        <!-- eslint-disable-next-line vue/no-v-html -->
+        <div
+          v-if="tooltip.calDay.manualHtml"
+          class="ts-markdown text-xs"
+          v-html="tooltip.calDay.manualHtml"
+        />
+
+        <div
+          v-if="!tooltip.calDay.hasData && !tooltip.calDay.manualHtml"
+          class="text-xs opacity-65"
+        >
+          {{ t('chart.no.data') }}
+        </div>
+        <div
+          v-else-if="tooltipCalendarGroups.length === 0 && !tooltip.calDay.manualHtml"
+          class="text-xs opacity-65"
+        >
+          {{ t('chart.no.incident') }}
+        </div>
+
+        <div
+          v-else-if="tooltipCalendarGroups.length > 0"
+          class="relative pl-4 space-y-3 border-l-2 ml-1.5"
+          :class="isDark ? 'border-white/15' : 'border-black/10'"
+        >
+          <div
+            v-for="grp in tooltipCalendarGroups"
+            :key="grp.service_id"
+            class="relative"
+          >
+            <span
+              class="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full ring-2"
+              :class="[
+                grp.worstStatus === 'error' ? 'bg-[#e92020]' : 'bg-[#e9a420]',
+                isDark ? 'ring-[#202023]' : 'ring-white',
+              ]"
+            />
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-1.5 font-medium min-w-0">
+                <span class="truncate">{{ grp.service_name }}</span>
+                <span
+                  class="font-semibold shrink-0"
+                  :class="grp.worstStatus === 'error' ? 'text-[#e92020]' : 'text-[#e9a420]'"
+                >
+                  {{ t(`status.label.${grp.worstStatus}`) }}
+                </span>
+                <span
+                  v-if="grp.count > 1"
+                  class="px-1.5 py-0.5 rounded text-[11px] shrink-0"
+                  :class="isDark ? 'bg-white/10 text-neutral-200' : 'bg-black/5 text-neutral-700'"
+                >
+                  {{ grp.count }}{{ t('incidents.times') }}
+                </span>
+              </div>
+              <span
+                class="px-1.5 py-0.5 rounded text-[11px] shrink-0 opacity-80"
+                :class="isDark ? 'bg-white/10' : 'bg-black/5'"
+              >
+                {{ formatSeconds(grp.totalSec) }}
+              </span>
+            </div>
+            <div v-if="grp.latestReason" class="text-xs opacity-75 mt-0.5 break-words">
+              {{ grp.latestReason }}
             </div>
           </div>
         </div>
@@ -947,8 +1115,53 @@ onUnmounted(() => {
     <div class="mt-8 mb-8">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h3 class="text-2xl font-medium m-0">{{ t('incidents.list') }}</h3>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- View Mode Toggle (List / Grid icons only) -->
           <div
+            class="inline-flex rounded-lg border p-0.5 text-xs"
+            :class="isDark ? 'border-white/15 bg-white/5' : 'border-black/15 bg-white/70'"
+          >
+            <button
+              type="button"
+              :title="t('incidents.view.list')"
+              :aria-label="t('incidents.view.list')"
+              class="p-1.5 rounded-md inline-flex items-center justify-center cursor-pointer transition-colors"
+              :class="
+                incidentViewMode === 'list'
+                  ? isDark
+                    ? 'bg-white/15 text-white'
+                    : 'bg-neutral-200 text-neutral-900'
+                  : isDark
+                    ? 'text-neutral-400 hover:text-neutral-200'
+                    : 'text-neutral-600 hover:text-neutral-900'
+              "
+              @click="switchIncidentViewMode('list')"
+            >
+              <List class="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              :title="t('incidents.view.grid')"
+              :aria-label="t('incidents.view.grid')"
+              class="p-1.5 rounded-md inline-flex items-center justify-center cursor-pointer transition-colors"
+              :class="
+                incidentViewMode === 'grid'
+                  ? isDark
+                    ? 'bg-white/15 text-white'
+                    : 'bg-neutral-200 text-neutral-900'
+                  : isDark
+                    ? 'text-neutral-400 hover:text-neutral-200'
+                    : 'text-neutral-600 hover:text-neutral-900'
+              "
+              @click="switchIncidentViewMode('grid')"
+            >
+              <CalendarDays class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <!-- List Mode: Filter Toggle -->
+          <div
+            v-if="incidentViewMode === 'list'"
             class="inline-flex rounded-lg border p-0.5 text-xs"
             :class="isDark ? 'border-white/15 bg-white/5' : 'border-black/15 bg-white/70'"
           >
@@ -985,6 +1198,35 @@ onUnmounted(() => {
               {{ t('incidents.filter.all') }}
             </button>
           </div>
+
+          <!-- Grid Mode: 3-Month Range Switcher -->
+          <div
+            v-else
+            class="inline-flex items-center rounded-lg border p-0.5 text-xs"
+            :class="isDark ? 'border-white/15 bg-white/5' : 'border-black/15 bg-white/70'"
+          >
+            <button
+              type="button"
+              :disabled="!calendarData || !calendarData.can_prev"
+              class="p-1 rounded-md cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+              :class="isDark ? 'text-neutral-300 hover:bg-white/10' : 'text-neutral-700 hover:bg-black/5'"
+              @click="shiftCalendarRange(-3)"
+            >
+              <ChevronLeft class="w-3.5 h-3.5" />
+            </button>
+            <span class="px-2 font-medium tabular-nums select-none">
+              {{ calendarData ? `${calendarData.start_month} - ${calendarData.end_month}` : '...' }}
+            </span>
+            <button
+              type="button"
+              :disabled="calendarOffset >= 0"
+              class="p-1 rounded-md cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+              :class="isDark ? 'text-neutral-300 hover:bg-white/10' : 'text-neutral-700 hover:bg-black/5'"
+              @click="shiftCalendarRange(3)"
+            >
+              <ChevronRight class="w-3.5 h-3.5" />
+            </button>
+          </div>
           <button
             v-if="isLogged"
             type="button"
@@ -1002,9 +1244,20 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Empty State -->
+      <!-- 3-Month Calendar Grid View -->
+      <IncidentCalendar
+        v-if="incidentViewMode === 'grid'"
+        :calendar-data="calendarData"
+        :is-dark="isDark"
+        :is-logged="isLogged"
+        :t="t"
+        @hover-day="handleHoverCalendarDay"
+        @edit-day="openEditIncident"
+      />
+
+      <!-- List View: Empty State -->
       <div
-        v-if="incidentItems.length === 0"
+        v-else-if="incidentItems.length === 0"
         class="rounded-xl border-2 px-6 py-8 text-center"
         :class="isDark ? 'border-white/10 bg-white/[0.03]' : 'border-black/10 bg-white/70'"
       >
@@ -1220,7 +1473,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="incidentPages > 1" class="flex flex-wrap items-center justify-center gap-3 mt-6">
+      <div v-if="incidentViewMode === 'list' && incidentPages > 1" class="flex flex-wrap items-center justify-center gap-3 mt-6">
         <nav
           class="inline-flex rounded-lg overflow-hidden border"
           :class="isDark ? 'border-white/15' : 'border-black/15'"
